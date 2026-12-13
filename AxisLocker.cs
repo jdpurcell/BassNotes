@@ -1,5 +1,5 @@
 using System.Diagnostics;
-using Avalonia;
+using Aprillz.MewUI;
 
 namespace BassNotes;
 

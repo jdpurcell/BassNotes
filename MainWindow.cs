@@ -1,61 +1,63 @@
-using Avalonia;
-using Avalonia.Automation;
-using Avalonia.Controls;
-using Avalonia.Controls.Primitives;
-using ShapePath = Avalonia.Controls.Shapes.Path;
-using Avalonia.Input;
-using Avalonia.Interactivity;
-using Avalonia.Layout;
-using Avalonia.Media;
-using Avalonia.Platform.Storage;
-using Avalonia.Threading;
+using Aprillz.MewUI;
+using Aprillz.MewUI.Controls;
+using Aprillz.MewUI.Rendering;
+using Aprillz.MewUI.Resources;
 
 namespace BassNotes;
 
 sealed class MainWindow : Window {
 	private const string Instructions = "Click to seek · Drag to select · Space play/pause · Esc stop · ←/→ jump · Enter add to tab";
-	private static readonly Geometry PlayGeometry = Geometry.Parse("M 1,0 L 13,7 L 1,14 Z");
-	private static readonly Geometry PauseGeometry = Geometry.Parse("M 1,0 H 5 V 14 H 1 Z M 9,0 H 13 V 14 H 9 Z");
+	private static readonly PathGeometry PlayGeometry = PathGeometry.Parse("M 1,0 L 13,7 L 1,14 Z");
+	private static readonly PathGeometry PauseGeometry = PathGeometry.Parse("M 1,0 H 5 V 14 H 1 Z M 9,0 H 13 V 14 H 9 Z");
+	private static readonly PathGeometry StopGeometry = PathGeometry.Parse("M 1,1 H 13 V 13 H 1 Z");
 	private readonly Waveform waveform = new();
 	private readonly Waveform backingWaveform = new() { ShowRuler = false, IsVisible = false };
-	private readonly Button openBacking = new() { Content = "Open…", IsEnabled = false };
+	private readonly Grid waveforms = new() { AutoIndexing = false, ClipToBounds = true, Spacing = 2 };
+	private readonly Button openBacking = new Button().Content("Open…").Disable();
 	private readonly TextBlock backingFilename = Label("No backing track loaded", 16);
-	private readonly RadioButton hearBass = new() { Content = "Bass stem", IsChecked = true };
-	private readonly RadioButton hearBacking = new() { Content = "Backing track", IsEnabled = false };
+	private readonly RadioButton hearBass = new RadioButton().Content("Bass stem").GroupName("listen").IsChecked(true);
+	private readonly RadioButton hearBacking = new RadioButton().Content("Backing track").GroupName("listen").Disable();
 	private AudioTrack? playbackTrack;
 	private bool playBacking;
 	private readonly BassTab tab = new() { Height = 98, MinWidth = 145 };
 	private int octave;
 	private readonly TabTimeline tabTimeline = new();
-	private readonly Button addToTab = new() { Content = "Add to Tab", IsEnabled = false };
+	private readonly Button addToTab = new Button().Content("Add to Tab").Disable();
 	private readonly TextBlock saveStatus = Label("", 12);
 	private TabDocument? tabDocument;
 	private readonly TextBlock tabStatus = Label("Outside the tab range", 12);
-	private readonly Slider scroll = new() { Minimum = 0, IsEnabled = false };
+	private readonly Slider scroll = new() { Minimum = 0, Maximum = 0, IsEnabled = false };
 	private readonly TextBlock filename = Label("No bass stem loaded", 16);
 	private readonly TextBlock time = Label("00:00.000 / 00:00.000", 18, true);
 	private readonly TextBlock selection = Label("Selection  —", 12, true);
 	private readonly TextBlock note = Label("—", 39);
 	private readonly TextBlock pitchDetails = Label("Drag across a single note to identify it.", 13);
 	private readonly TextBlock status = Label(Instructions, 12);
-	private readonly Button open = new() { Content = "Open…" };
-	private readonly ShapePath playIcon = new() {
+	private readonly Button open = new Button().Content("Open…");
+	private readonly PathShape playIcon = new() {
 		Data = PlayGeometry,
-		Width = 14, Height = 14
+		Width = 14, Height = 14,
+		HorizontalAlignment = HorizontalAlignment.Center,
+		VerticalAlignment = VerticalAlignment.Center
 	};
-	private readonly Button play = new() { MinWidth = 40, HorizontalContentAlignment = HorizontalAlignment.Center };
-	private readonly Button stop = new() {
-		Content = new ShapePath { Data = Geometry.Parse("M 1,1 H 13 V 13 H 1 Z"), Width = 14, Height = 14 },
-		MinWidth = 40, HorizontalContentAlignment = HorizontalAlignment.Center
+	private readonly PathShape stopIcon = new() {
+		Data = StopGeometry,
+		Width = 14, Height = 14,
+		HorizontalAlignment = HorizontalAlignment.Center,
+		VerticalAlignment = VerticalAlignment.Center
 	};
-	private readonly CheckBox loop = new() { Content = "Loop" };
-	private readonly CheckBox centerPlayback = new() { Content = "Center playback", IsChecked = false };
-	private readonly ComboBox jump = new() { ItemsSource = new[] { 1, 2, 3, 4, 5 }, SelectedIndex = 2, MinWidth = 58 };
-	private readonly Button zoomIn = new() { Content = "+" };
-	private readonly Button zoomOut = new() { Content = "−" };
-	private readonly Button fit = new() { Content = "Fit" };
-	private readonly MenuItem openMenu = new() { Header = "_Open…" };
-	private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(30) };
+	private readonly Button play = new() { MinWidth = 40 };
+	private readonly Button stop = new() { MinWidth = 40 };
+	private readonly CheckBox loop = new CheckBox().Content("Loop");
+	private readonly CheckBox centerPlayback = new CheckBox().Content("Center playback").IsChecked(false);
+	private readonly ComboBox jump = new ComboBox().Items(["1", "2", "3", "4", "5"]).SelectedIndex(2).MinWidth(58);
+	private readonly Button zoomIn = new Button().Content("+");
+	private readonly Button zoomOut = new Button().Content("−");
+	private readonly Button fit = new Button().Content("Fit");
+	private readonly Command openCommand = new("bassnotes.file.open", "_Open…");
+	private readonly Command newWindowCommand = new("bassnotes.file.newWindow", "_New Window");
+	private readonly Command quitCommand = new("bassnotes.app.quit", "_Quit");
+	private readonly DispatcherTimer timer = new(TimeSpan.FromMilliseconds(30));
 	private readonly CancellationTokenSource lifetime = new();
 	private CancellationTokenSource? analysis;
 	private Playback? playback;
@@ -67,26 +69,24 @@ sealed class MainWindow : Window {
 	private double playbackEnd;
 	private double anchor;
 	private readonly AxisLocker scrollAxis = new();
-	private KeyModifiers scrollModifiers;
+	private ModifierKeys scrollModifiers;
 
 	public MainWindow(string? initialPath = null) {
 		Title = "BassNotes";
-		Icon = new WindowIcon(Avalonia.Platform.AssetLoader.Open(new Uri("avares://BassNotes/assets/App.ico")));
-		Width = 950;
-		Height = 900;
-		MinWidth = 820;
-		MinHeight = 800;
+		Icon = IconSource.FromResource<MainWindow>("BassNotes.assets.App.ico");
+		WindowSize = WindowSize.Resizable(950, 900, minWidth: 820, minHeight: 800);
+		StartupLocation = WindowStartupLocation.CenterScreen;
 		Background = Palette.Background;
-		WindowStartupLocation = WindowStartupLocation.CenterScreen;
+		Padding = new Thickness(16, 8, 16, 12);
+
 		play.Content = playIcon;
-		playIcon.Bind(ShapePath.FillProperty, play.GetObservable(ForegroundProperty));
-		((ShapePath)stop.Content!).Bind(ShapePath.FillProperty, stop.GetObservable(ForegroundProperty));
+		stop.Content = stopIcon;
 
 		filename.Foreground = Palette.Muted;
 		filename.TextTrimming = TextTrimming.CharacterEllipsis;
 		filename.VerticalAlignment = VerticalAlignment.Center;
-		var fileHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 10 };
-		Put(fileHeader, open, 0);
+		var fileHeader = new Grid { AutoIndexing = false, Spacing = 10 }.Columns("Auto,*");
+		Put(fileHeader, open, 0, 0);
 		Put(fileHeader, filename, 0, 1);
 		time.VerticalAlignment = VerticalAlignment.Center;
 		selection.Foreground = Palette.Muted;
@@ -96,173 +96,161 @@ sealed class MainWindow : Window {
 		backingFilename.Foreground = Palette.Muted;
 		backingFilename.TextTrimming = TextTrimming.CharacterEllipsis;
 		backingFilename.VerticalAlignment = VerticalAlignment.Center;
-		var backingHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 10 };
-		Put(backingHeader, openBacking, 0);
+		var backingHeader = new Grid { AutoIndexing = false, Spacing = 10 }.Columns("Auto,*");
+		Put(backingHeader, openBacking, 0, 0);
 		Put(backingHeader, backingFilename, 0, 1);
-		var fileHeaders = new StackPanel { Spacing = 8, Children = { fileHeader, backingHeader } };
-		AutomationProperties.SetName(open, "Open bass stem");
-		AutomationProperties.SetName(openBacking, "Open backing track");
-		ToolTip.SetTip(open, "Open bass stem");
-		ToolTip.SetTip(openBacking, "Open backing track");
+		var fileHeaders = new StackPanel().Spacing(8).Children(fileHeader, backingHeader);
+		open.ToolTip("Open bass stem");
+		openBacking.ToolTip("Open backing track");
+
 		var playbackChoice = Row(Label("Listen to", 12), hearBass, hearBacking, centerPlayback);
-		ToolTip.SetTip(centerPlayback, "Scroll during playback to keep at least half the view ahead of the cursor");
-		centerPlayback.IsCheckedChanged += (_, _) => {
-			if (playing && centerPlayback.IsChecked == true)
+		centerPlayback.ToolTip("Scroll during playback to keep at least half the view ahead of the cursor");
+		centerPlayback.CheckedChanged += isChecked => {
+			if (playing && isChecked == true)
 				FollowCursor();
 		};
-		hearBass.IsCheckedChanged += (_, _) => { if (hearBass.IsChecked == true) SwitchPlaybackTrack(false); };
-		hearBacking.IsCheckedChanged += (_, _) => { if (hearBacking.IsChecked == true) SwitchPlaybackTrack(true); };
+		hearBass.CheckedChanged += isChecked => { if (isChecked) SwitchPlaybackTrack(false); };
+		hearBacking.CheckedChanged += isChecked => { if (isChecked) SwitchPlaybackTrack(true); };
+
 		var transport = Row(play, stop, loop, Label("Jump (sec)", 12), jump);
-		AutomationProperties.SetName(jump, "Jump distance in seconds");
-		ToolTip.SetTip(jump, "Left/Right arrow jump distance in seconds");
-		AutomationProperties.SetName(stop, "Stop");
-		ToolTip.SetTip(stop, "Stop (Esc)");
+		jump.ToolTip("Left/Right arrow jump distance in seconds");
+		stop.ToolTip("Stop (Esc)");
 		var zoom = Row(Label("Zoom", 12), zoomOut, zoomIn, fit);
 		zoom.HorizontalAlignment = HorizontalAlignment.Right;
-		var toolbar = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
+		var toolbar = new Grid { AutoIndexing = false }.Columns("Auto,*,Auto");
 		Put(toolbar, transport, 0, 0);
-		var clock = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, Children = { time } };
+		var clock = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center }.Children(time);
 		Put(toolbar, clock, 0, 1);
 		Put(toolbar, zoom, 0, 2);
-		ToolTip.SetTip(zoomIn, "Zoom in around the selection or cursor");
-		ToolTip.SetTip(zoomOut, "Zoom out");
-		ToolTip.SetTip(fit, "Fit the entire track");
+		zoomIn.ToolTip("Zoom in around the selection or cursor");
+		zoomOut.ToolTip("Zoom out");
+		fit.ToolTip("Fit the entire track");
 
 		note.Foreground = Palette.Accent;
 		note.FontWeight = FontWeight.SemiBold;
 		pitchDetails.Foreground = Palette.Muted;
 		pitchDetails.TextWrapping = TextWrapping.Wrap;
-		var tuner = new StackPanel { Spacing = 2, Children = { Label("Detected note", 14), note, pitchDetails } };
+		var tuner = new StackPanel().Spacing(2).Children(Label("Detected note", 14), note, pitchDetails);
+
 		var octaveOptions = Row(Label("Octave", 12));
 		for (int value = -2; value <= 2; value++) {
 			int selectedOctave = value;
-			var option = new RadioButton {
-				Content = value.ToString("+0;-0;0"),
-				IsChecked = value == 0
-			};
-			AutomationProperties.SetName(option, $"Tab octave {value:+0;-0;0}");
-			option.IsCheckedChanged += (_, _) => {
-				if (option.IsChecked == true) {
+			var option = new RadioButton()
+				.Content(value.ToString("+0;-0;0"))
+				.GroupName("octave")
+				.IsChecked(value == 0);
+			option.VerticalAlignment = VerticalAlignment.Center;
+			option.CheckedChanged += isChecked => {
+				if (isChecked) {
 					octave = selectedOctave;
 					UpdateTab();
 				}
 			};
-			octaveOptions.Children.Add(option);
+			octaveOptions.Add(option);
 		}
 		tab.StringClicked += SelectTabString;
 		tab.CanPlayString = stringIndex => detectedPitch?.GetFret(octave * 12, stringIndex) is not null;
 		tabStatus.Foreground = Palette.Muted;
 		tabStatus.IsVisible = false;
-		var tablature = new StackPanel { Spacing = 4, Children = { octaveOptions, tab, tabStatus, addToTab } };
-		var results = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), ColumnSpacing = 24 };
+		var tablature = new StackPanel().Spacing(4).Children(octaveOptions, tab, tabStatus, addToTab);
+		var results = new Grid { AutoIndexing = false, Spacing = 24 }.Columns("*,*");
 		Put(results, tuner, 0, 0);
 		Put(results, tablature, 0, 1);
 
 		var main = new Grid {
-			Margin = new Thickness(20, 6, 20, 14),
-			RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto,Auto,Auto,Auto,Auto,Auto"),
-			RowSpacing = 8
-		};
+			AutoIndexing = false,
+			Spacing = 8
+		}.Rows("Auto,Auto,*,Auto,Auto,Auto,Auto,Auto,Auto");
 		Put(main, fileHeaders, 0);
-		Put(main, new StackPanel { Spacing = 6, Children = { toolbar, playbackChoice } }, 1);
-		var waveforms = new Grid {
-			RowDefinitions = new RowDefinitions("*,Auto"), RowSpacing = 2,
-			ClipToBounds = true
-		};
+		Put(main, new StackPanel().Spacing(6).Children(toolbar, playbackChoice), 1);
+
+		waveforms.Rows("*,Auto");
 		Put(waveforms, waveform, 0);
 		Put(waveforms, backingWaveform, 1);
-		// Hidden backing view consumes no space; when loaded, both share the waveform area.
-		backingWaveform.PropertyChanged += (_, e) => {
-			if (e.Property == IsVisibleProperty)
-				waveforms.RowDefinitions[1].Height = backingWaveform.IsVisible ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
-		};
 		Put(main, waveforms, 2);
 		Put(main, tabTimeline, 3);
 		Put(main, scroll, 4);
 		Put(main, selection, 5);
 		Put(main, new Border {
-			Background = Palette.Panel, CornerRadius = new CornerRadius(8),
-			Padding = new Thickness(15, 11), Child = results
+			Background = Palette.Panel,
+			CornerRadius = 8,
+			Padding = new Thickness(15, 11),
+			Child = results
 		}, 6);
 		saveStatus.Foreground = Palette.Muted;
 		saveStatus.TextWrapping = TextWrapping.Wrap;
 		saveStatus.IsVisible = false;
 		Put(main, saveStatus, 7);
 		Put(main, status, 8);
-		Content = AddFileMenu(main);
 
-		addToTab.Click += (_, _) => AddToTab();
-		ToolTip.SetTip(addToTab, "Add the selected fingering to the timeline (Enter)");
+		Commands.Register(openCommand, () => _ = OpenFile(), () => !loading);
+		Commands.Register(newWindowCommand, () => new MainWindow().Show());
+		InputMap.Map(openCommand, new KeyGesture(Key.O, ModifierKeys.Primary));
+		InputMap.Map(newWindowCommand, new KeyGesture(Key.N, ModifierKeys.Primary));
+		if (OperatingSystem.IsMacOS()) {
+			Commands.Register(quitCommand, MacMenu.Quit);
+			InputMap.Map(quitCommand, new KeyGesture(Key.Q, ModifierKeys.Meta));
+		}
+		Content = main;
+
+		addToTab.Click += AddToTab;
+		addToTab.ToolTip("Add the selected fingering to the timeline (Enter)");
 		tabTimeline.RemoveRequested += RemoveTabNote;
 		tabTimeline.StringChangeRequested += ChangeSavedTabString;
-		open.Click += async (_, _) => await OpenFile();
-		openBacking.Click += async (_, _) => await OpenFile(true);
-		play.Click += (_, _) => TogglePlayback();
-		stop.Click += (_, _) => StopPlayback();
-		zoomIn.Click += (_, _) => Zoom(0.5);
-		zoomOut.Click += (_, _) => Zoom(2);
-		fit.Click += (_, _) => FitTrack();
-		scroll.ValueChanged += (_, _) => {
-			waveform.ViewStart = scroll.Value;
+		open.Click += () => _ = OpenFile();
+		openBacking.Click += () => _ = OpenFile(true);
+		play.Click += TogglePlayback;
+		stop.Click += StopPlayback;
+		zoomIn.Click += () => Zoom(0.5);
+		zoomOut.Click += () => Zoom(2);
+		fit.Click += FitTrack;
+		scroll.ValueChanged += value => {
+			waveform.ViewStart = value;
 			waveform.InvalidateVisual();
 			SyncTabTimeline();
 		};
 		backingWaveform.GestureStarted += BeginWaveformGesture;
 		backingWaveform.Gesture += SeekOrSelect;
 		backingWaveform.GestureCompleted += CompleteWaveformGesture;
-		backingWaveform.PointerWheelChanged += OnTimelineWheelChanged;
+		backingWaveform.MouseWheel += e => OnTimelineWheelChanged(backingWaveform, e);
 		waveform.GestureStarted += BeginWaveformGesture;
 		waveform.Gesture += SeekOrSelect;
 		waveform.GestureCompleted += CompleteWaveformGesture;
-		waveform.PointerWheelChanged += OnTimelineWheelChanged;
-		tabTimeline.PointerWheelChanged += OnTimelineWheelChanged;
-		AddHandler(KeyDownEvent, OnTransportKeyDown, RoutingStrategies.Tunnel);
-		timer.Tick += (_, _) => UpdatePlayback();
+		waveform.MouseWheel += e => OnTimelineWheelChanged(waveform, e);
+		tabTimeline.MouseWheel += e => OnTimelineWheelChanged(tabTimeline, e);
+		PreviewKeyDown += OnTransportKeyDown;
+		timer.Tick += UpdatePlayback;
 		if (initialPath is not null)
-			Opened += async (_, _) => await LoadFile(initialPath);
+			Loaded += () => _ = LoadFile(initialPath);
+		Closed += OnWindowClosed;
 		UpdateButtons();
 	}
 
-	private Control AddFileMenu(Control main) {
-		if (OperatingSystem.IsMacOS()) {
-			var nativeOpen = new NativeMenuItem("Open…") { Gesture = new KeyGesture(Key.O, KeyModifiers.Meta) };
-			nativeOpen.Bind(NativeMenuItem.IsEnabledProperty, open.GetObservable(IsEnabledProperty));
-			nativeOpen.Click += async (_, _) => await OpenFile();
-			var nativeNewWindow = new NativeMenuItem("New Window") { Gesture = new KeyGesture(Key.N, KeyModifiers.Meta) };
-			nativeNewWindow.Click += (_, _) => new MainWindow().Show();
-			var fileMenu = new NativeMenu { Items = { nativeOpen, nativeNewWindow } };
-			NativeMenu.SetMenu(this, new NativeMenu { Items = { new NativeMenuItem("File") { Menu = fileMenu } } });
-			return main;
-		}
-
-		openMenu.Click += async (_, _) => await OpenFile();
-		var newWindow = new MenuItem { Header = "_New Window" };
-		newWindow.Click += (_, _) => new MainWindow().Show();
-		var file = new MenuItem { Header = "_File", ItemsSource = new[] { openMenu, newWindow } };
-		var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
-		Put(layout, new Menu { ItemsSource = new[] { file } }, 0);
-		Put(layout, main, 1);
-		return layout;
+	private static TextBlock Label(string value, double size, bool mono = false) {
+		var label = new TextBlock { Text = value, FontSize = size };
+		if (mono)
+			label.FontFamily = Palette.MonoFont;
+		return label;
 	}
 
-	private static TextBlock Label(string value, double size, bool mono = false) => new() {
-		Text = value, FontSize = size,
-		FontFamily = mono ? new FontFamily("Menlo,Consolas,monospace") : FontFamily.Default
-	};
-
-	private static StackPanel Row(params Control[] children) {
+	private static StackPanel Row(params FrameworkElement[] children) {
 		var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7, VerticalAlignment = VerticalAlignment.Center };
 		foreach (var child in children) {
 			child.VerticalAlignment = VerticalAlignment.Center;
-			row.Children.Add(child);
+			row.Add(child);
 		}
 		return row;
 	}
 
-	private static void Put(Grid grid, Control control, int row, int column = 0) {
-		Grid.SetRow(control, row);
-		Grid.SetColumn(control, column);
-		grid.Children.Add(control);
+	private static void Put(Grid grid, Element element, int row, int column = 0) {
+		Grid.SetRow(element, row);
+		Grid.SetColumn(element, column);
+		grid.Add(element);
+	}
+
+	private void SetBackingVisible(bool visible) {
+		backingWaveform.IsVisible = visible;
+		waveforms.RowDefinitions[1].Height = visible ? GridLength.Star : GridLength.Auto;
 	}
 
 	private async Task OpenFile(bool backing = false) {
@@ -271,17 +259,20 @@ sealed class MainWindow : Window {
 		loading = true;
 		UpdateButtons();
 		try {
-			var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions {
+			var path = await FileDialog.OpenFileAsync(new OpenFileDialogOptions {
+				Owner = this,
 				Title = backing ? "Open Backing Track" : "Open Bass Stem",
-				FileTypeFilter = [new FilePickerFileType("WAV or FLAC audio") { Patterns = ["*.wav", "*.flac"] }]
-			});
-			if (files.FirstOrDefault()?.TryGetLocalPath() is string path) {
+				PreferNative = true,
+				Filters = [new FileFilter("WAV or FLAC audio", "*.wav", "*.flac")]
+			}, lifetime.Token);
+			if (path is not null) {
 				if (backing)
 					await LoadBackingFile(path);
 				else
 					await LoadFile(path);
 			}
 		}
+		catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
 		catch (Exception ex) when (!lifetime.IsCancellationRequested) {
 			status.Text = ex.Message;
 		}
@@ -307,7 +298,7 @@ sealed class MainWindow : Window {
 			playback = null;
 			playbackTrack = null;
 			backingWaveform.Track = null;
-			backingWaveform.IsVisible = false;
+			SetBackingVisible(false);
 			backingFilename.Text = "No backing track loaded";
 			playBacking = false;
 			hearBass.IsChecked = true;
@@ -360,7 +351,7 @@ sealed class MainWindow : Window {
 			playback = null;
 			playbackTrack = null;
 			backingWaveform.Track = track;
-			backingWaveform.IsVisible = true;
+			SetBackingVisible(true);
 			backingFilename.Text = track.Name;
 			status.Text = Instructions;
 			RefreshWaveform();
@@ -465,25 +456,12 @@ sealed class MainWindow : Window {
 		UpdateAddToTab();
 	}
 
-	private async Task ShowReadOnlyWarning() {
-		var close = new Button { Content = "OK", HorizontalAlignment = HorizontalAlignment.Right };
-		var warning = new Window {
-			Title = "Tab is read-only", Width = 420, SizeToContent = SizeToContent.Height,
-			CanResize = false, WindowStartupLocation = WindowStartupLocation.CenterOwner,
-			Content = new StackPanel {
-				Margin = new Thickness(20), Spacing = 16,
-				Children = {
-					new TextBlock {
-						Text = "This tab could not be locked for editing. Another BassNotes window may have it open, or the folder may not be writable. You can view the saved notes and use playback. Reopen the audio after closing the editing window to edit its tab.",
-						TextWrapping = TextWrapping.Wrap
-					},
-					close
-				}
-			}
-		};
-		close.Click += (_, _) => warning.Close();
-		await warning.ShowDialog(this);
-	}
+	private Task ShowReadOnlyWarning() =>
+		MessageBox.NotifyAsync(
+			"Tab is read-only",
+			icon: PromptIconKind.Warning,
+			detail: "This tab could not be locked for editing. Another BassNotes window may have it open, or the folder may not be writable. You can view the saved notes and use playback. Reopen the audio after closing the editing window to edit its tab.",
+			owner: this);
 
 	private void SyncTabTimeline() {
 		tabTimeline.SetViewport(waveform.ViewStart, waveform.ViewLength, waveform.CursorTime);
@@ -499,7 +477,7 @@ sealed class MainWindow : Window {
 							 waveform.Selection is not null && tab.Fingering is not null;
 
 	private void SetSaveStatus(string? message) {
-		saveStatus.Text = message;
+		saveStatus.Text = message ?? string.Empty;
 		saveStatus.IsVisible = message is not null;
 	}
 
@@ -668,16 +646,15 @@ sealed class MainWindow : Window {
 		Zoom(factor, focus, 0.5);
 	}
 
-	private void OnTimelineWheelChanged(object? sender, PointerWheelEventArgs e) {
-		if (e.Handled || waveform.Track is null || sender is not Control surface ||
-			surface.Bounds.Width <= 0 || e.Delta == default)
+	private void OnTimelineWheelChanged(UIElement surface, MouseWheelEventArgs e) {
+		if (e.Handled || waveform.Track is null || surface.Bounds.Width <= 0 || e.Delta == default)
 			return;
 
-		if (scrollModifiers != e.KeyModifiers)
+		if (scrollModifiers != e.Modifiers)
 			scrollAxis.Reset();
-		scrollModifiers = e.KeyModifiers;
+		scrollModifiers = e.Modifiers;
 		Vector delta = e.Delta;
-		if (e.KeyModifiers == KeyModifiers.Shift && delta.X == 0)
+		if (e.Modifiers == ModifierKeys.Shift && delta.X == 0)
 			delta = new Vector(delta.Y, 0);
 		delta = scrollAxis.Filter(delta);
 		if (delta != default) {
@@ -728,22 +705,23 @@ sealed class MainWindow : Window {
 	private void UpdateButtons() {
 		UpdateAddToTab();
 		bool loaded = waveform.Track is not null;
-		open.IsEnabled = openMenu.IsEnabled = !loading;
+		open.IsEnabled = !loading;
 		openBacking.IsEnabled = loaded && !loading;
 		hearBass.IsEnabled = loaded && !loading;
 		hearBacking.IsEnabled = backingWaveform.Track is not null && !loading;
 		play.IsEnabled = loaded && !loading;
 		playIcon.Data = playing ? PauseGeometry : PlayGeometry;
-		AutomationProperties.SetName(play, playing ? "Pause" : "Play");
-		ToolTip.SetTip(play, playing ? "Pause (Space)" : "Play (Space)");
+		play.ToolTip(playing ? "Pause (Space)" : "Play (Space)");
 		stop.IsEnabled = loaded && !loading;
+		var iconBrush = new SolidColorBrush(play.IsEnabled ? Theme.Palette.WindowText : Theme.Palette.DisabledText);
+		playIcon.Fill = iconBrush;
+		stopIcon.Fill = iconBrush;
 		zoomIn.IsEnabled = loaded && waveform.ViewLength > 0.05;
 		zoomOut.IsEnabled = fit.IsEnabled = scroll.IsEnabled = loaded && scroll.Maximum > 0;
 	}
 
-	private void OnTransportKeyDown(object? sender, KeyEventArgs e) {
-		if (e.KeyModifiers != KeyModifiers.None ||
-			!play.IsEnabled || jump.IsDropDownOpen)
+	private void OnTransportKeyDown(KeyEventArgs e) {
+		if (e.Handled || e.Modifiers != ModifierKeys.None || !play.IsEnabled || jump.IsDropDownOpen)
 			return;
 
 		if (e.Key == Key.Enter) {
@@ -781,23 +759,18 @@ sealed class MainWindow : Window {
 		base.OnKeyDown(e);
 		if (e.Handled)
 			return;
-		if (!OperatingSystem.IsMacOS() && e.KeyModifiers == KeyModifiers.Control && e.Key == Key.O)
-			_ = OpenFile();
-		else if (!OperatingSystem.IsMacOS() && e.KeyModifiers == KeyModifiers.Control && e.Key == Key.N)
-			new MainWindow().Show();
-		else if (e.Key == Key.Escape && e.KeyModifiers == KeyModifiers.None)
+		if (e.Key == Key.Escape && e.Modifiers == ModifierKeys.None) {
 			StopPlayback();
-		else
-			return;
-		e.Handled = true;
+			e.Handled = true;
+		}
 	}
 
-	protected override void OnClosed(EventArgs e) {
+	private void OnWindowClosed() {
 		lifetime.Cancel();
 		analysis?.Cancel();
 		timer.Stop();
+		timer.Dispose();
 		playback?.Dispose();
 		tabDocument?.Dispose();
-		base.OnClosed(e);
 	}
 }

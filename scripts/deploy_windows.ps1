@@ -6,7 +6,7 @@ Set-Location (Join-Path $PSScriptRoot '..')
 $version = dotnet msbuild BassNotes.csproj -nologo -getProperty:Version
 if ($LASTEXITCODE -ne 0) { throw 'Could not read the app version.' }
 
-dotnet publish BassNotes.csproj -c Release -r win-x64 --self-contained true -p:DebugType=None
+dotnet publish BassNotes.csproj -c Release -r win-x64 -p:DebugType=None -p:DebugSymbols=false
 if ($LASTEXITCODE -ne 0) { throw 'Windows publish failed.' }
 
 New-Item -ItemType Directory -Force -Path dist | Out-Null

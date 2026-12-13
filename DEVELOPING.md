@@ -1,6 +1,6 @@
 # Developing BassNotes
 
-BassNotes uses C# with .NET 10 and Avalonia 12.1.6. Install the .NET 10 SDK to build or run it from source.
+BassNotes uses C# with .NET 10 and MewUI 0.23.0. Install the .NET 10 SDK to build or run it from source.
 
 ## Run from source
 
@@ -35,6 +35,6 @@ For signed and notarized macOS packages, configure the following repository secr
 - `APPLE_ID_USER` — Apple ID used for notarization.
 - `APPLE_ID_PASS` — app-specific password for that Apple ID.
 
-The Apple team ID is read from the certificate's name. Without a certificate, the macOS script produces an ad-hoc-signed package for local testing. With a certificate, it requires notarization credentials and fails if signing or notarization fails. The notarization ticket is stapled to the DMG only.
+The Apple team ID is read from the signed app bundle. Without a certificate, the macOS script produces an ad-hoc-signed package for local testing. With a certificate, it requires notarization credentials and fails if signing or notarization fails. Notarization tickets are stapled to both the app bundle and the DMG.
 
-For local release packaging, run `pwsh scripts/deploy_windows.ps1` or `bash scripts/deploy_macos.sh`. Packages are written to `dist/`. The macOS script builds for the current machine's architecture. These release packages include the .NET runtime.
+For local release packaging, run `pwsh scripts/deploy_windows.ps1` or `bash scripts/deploy_macos.sh`. Packages are written to `dist/`. The macOS script builds for the current machine's architecture. These release packages are NativeAOT-compiled standalone executables.
