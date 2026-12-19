@@ -55,8 +55,6 @@ sealed class MainWindow : Window {
 	private readonly Button zoomOut = new Button().Content("−");
 	private readonly Button fit = new Button().Content("Fit");
 	private readonly Command openCommand = new("bassnotes.file.open", "_Open…");
-	private readonly Command newWindowCommand = new("bassnotes.file.newWindow", "_New Window");
-	private readonly Command quitCommand = new("bassnotes.app.quit", "_Quit");
 	private readonly DispatcherTimer timer = new(TimeSpan.FromMilliseconds(30));
 	private readonly CancellationTokenSource lifetime = new();
 	private CancellationTokenSource? analysis;
@@ -184,13 +182,7 @@ sealed class MainWindow : Window {
 		Put(main, status, 8);
 
 		Commands.Register(openCommand, () => _ = OpenFile(), () => !loading);
-		Commands.Register(newWindowCommand, () => new MainWindow().Show());
 		InputMap.Map(openCommand, new KeyGesture(Key.O, ModifierKeys.Primary));
-		InputMap.Map(newWindowCommand, new KeyGesture(Key.N, ModifierKeys.Primary));
-		if (OperatingSystem.IsMacOS()) {
-			Commands.Register(quitCommand, MacMenu.Quit);
-			InputMap.Map(quitCommand, new KeyGesture(Key.Q, ModifierKeys.Meta));
-		}
 		Content = main;
 
 		addToTab.Click += AddToTab;
