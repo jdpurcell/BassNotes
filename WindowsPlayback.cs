@@ -8,65 +8,70 @@ namespace BassNotes;
 sealed partial class WindowsPlayback(AudioTrack track) : Playback(track) {
 	private const uint AutoConvertPcm = 0x80000000;
 	private const uint DefaultQualityResampler = 0x08000000;
-	private const long BufferDuration = 1_000_000; // 100 ms in WASAPI's 100 ns units.
+	private const int BufferMilliseconds = 40;
 	private const int RenderFlow = 0;
 	private const int MultimediaRole = 1;
 	private const int SharedMode = 0;
 	private const uint AllClassContexts = 23;
 	private const ushort IeeeFloatFormat = 3;
+
+	// Only the render thread advances a range. A late refill from a previous
+	// seek can never overwrite the new range's position.
+	private sealed class PlaybackRange(int first, int end) {
+		public int Next = first;
+		public volatile int Position = first;
+		public int End { get; } = end;
+	}
+
+	private readonly AutoResetEvent wake = new(false);
 	private Thread? renderThread;
-	private CancellationTokenSource? cancellation;
-	private Exception? renderError;
-	private volatile bool playing;
-	private int positionFrame;
+	private volatile PlaybackRange range = new(0, 0);
+	private volatile bool closing;
+	private volatile Exception? renderError;
 	private static readonly StrategyBasedComWrappers ComWrappers = new();
 
 	public override bool IsPlaying {
 		get {
-			bool active = playing;
-			if (Interlocked.Exchange(ref renderError, null) is { } error)
+			if (renderError is { } error)
 				throw error;
-			return active;
+			var current = range;
+			return current.Position < current.End;
 		}
 	}
 
-	public override double Position => (double)Volatile.Read(ref positionFrame) / Track.Rate;
+	public override double Position => (double)range.Position / Track.Rate;
 
 	public override void Play(double start, double end) {
-		Pause();
 		var (first, last) = GetFrames(start, end);
-		Volatile.Write(ref positionFrame, first);
-		renderError = null;
+		range = new(first, last);
+		if (renderThread is not null) {
+			wake.Set();
+			return;
+		}
 		if (first == last)
 			return;
 
-		var ready = new TaskCompletionSource();
-		cancellation = new CancellationTokenSource();
-		var token = cancellation.Token;
-		var thread = new Thread(() => Render(first, last, ready, token)) { IsBackground = true };
-		try {
-			thread.SetApartmentState(ApartmentState.MTA);
-			thread.Start();
-			renderThread = thread;
-			ready.Task.GetAwaiter().GetResult();
-		}
-		catch {
-			Pause();
-			throw;
-		}
+		var thread = new Thread(Render) { IsBackground = true };
+		thread.SetApartmentState(ApartmentState.MTA);
+		thread.Start();
+		renderThread = thread;
 	}
 
 	public override void Pause() {
-		cancellation?.Cancel();
-		renderThread?.Join();
-		renderThread = null;
-		cancellation?.Dispose();
-		cancellation = null;
+		int frame = range.Position;
+		range = new(frame, frame);
 	}
 
-	public override void Dispose() => Pause();
+	public override void Dispose() {
+		if (closing)
+			return;
+		closing = true;
+		wake.Set();
+		renderThread?.Join();
+		wake.Dispose();
+	}
 
-	private void Render(int first, int end, TaskCompletionSource ready, CancellationToken token) {
+	private void Render() {
 		IMMDeviceEnumerator? enumerator = null;
 		IMMDevice? endpoint = null;
 		IAudioClient? client = null;
@@ -93,26 +98,24 @@ sealed partial class WindowsPlayback(AudioTrack track) : Playback(track) {
 				BlockAlign = sizeof(float),
 				BitsPerSample = 32
 			};
-			client.Initialize(SharedMode, AutoConvertPcm | DefaultQualityResampler, BufferDuration, 0, in format, 0);
+			client.Initialize(SharedMode, AutoConvertPcm | DefaultQualityResampler, BufferMilliseconds * TimeSpan.TicksPerMillisecond, 0, in format, 0);
 			client.GetBufferSize(out uint bufferFrames);
 			Guid renderClientId = typeof(IAudioRenderClient).GUID;
 			client.GetService(in renderClientId, out nint rendererPointer);
 			renderer = WrapOwned<IAudioRenderClient>(rendererPointer);
 
-			int next = first;
-			next += WriteFrames(renderer, next, end, bufferFrames);
+			// WASAPI may allocate more than requested. Bound the audio left
+			// to play from the previous range when seeking.
+			int target = Math.Min((int)bufferFrames, Track.Rate * BufferMilliseconds / 1000);
+			if (closing)
+				return;
+			Refill(renderer, target, 0);
 			client.Start();
 			try {
-				playing = true;
-				ready.SetResult();
-				while (true) {
+				while (!closing) {
 					client.GetCurrentPadding(out uint padding);
-					Volatile.Write(ref positionFrame, Math.Clamp(next - (int)padding, first, end));
-					if (token.IsCancellationRequested || (next == end && padding == 0))
-						break;
-
-					next += WriteFrames(renderer, next, end, bufferFrames - padding);
-					token.WaitHandle.WaitOne(10);
+					bool active = Refill(renderer, target, (int)padding);
+					wake.WaitOne(active ? 10 : Timeout.Infinite);
 				}
 			}
 			finally {
@@ -120,12 +123,9 @@ sealed partial class WindowsPlayback(AudioTrack track) : Playback(track) {
 			}
 		}
 		catch (Exception ex) {
-			var error = new IOException($"Windows audio playback failed. {ex.Message}", ex);
-			if (!ready.TrySetException(error))
-				Volatile.Write(ref renderError, error);
+			renderError = new IOException($"Windows audio playback failed. {ex.Message}", ex);
 		}
 		finally {
-			playing = false;
 			if (renderer is not null)
 				((ComObject)(object)renderer).FinalRelease();
 			if (client is not null)
@@ -165,21 +165,28 @@ sealed partial class WindowsPlayback(AudioTrack track) : Playback(track) {
 	[LibraryImport("ole32.dll")]
 	private static partial int CoCreateInstance(in Guid classId, nint outer, uint context, in Guid interfaceId, out nint instance);
 
-	private int WriteFrames(IAudioRenderClient renderer, int start, int end, uint available) {
-		int count = Math.Min(end - start, (int)available);
-		if (count == 0)
-			return 0;
+	private bool Refill(IAudioRenderClient renderer, int target, int padding) {
+		var current = range;
+		// Padding can include audio queued before the latest seek.
+		current.Position = Math.Max(current.Position, current.Next - padding);
+		if (current.Position == current.End)
+			return false;
+
+		int count = Math.Min(current.End - current.Next, target - padding);
+		if (count <= 0)
+			return true;
 
 		renderer.GetBuffer((uint)count, out nint buffer);
 		bool copied = false;
 		try {
-			Marshal.Copy(Track.Samples, start, buffer, count);
+			Marshal.Copy(Track.Samples, current.Next, buffer, count);
 			copied = true;
 		}
 		finally {
 			renderer.ReleaseBuffer(copied ? (uint)count : 0, 0);
 		}
-		return count;
+		current.Next += count;
+		return true;
 	}
 
 	[StructLayout(LayoutKind.Sequential, Pack = 2)]

@@ -17,7 +17,6 @@ sealed class MainWindow : Window {
 	private readonly TextBlock backingFilename = Label("No backing track loaded", 16);
 	private readonly RadioButton hearBass = new RadioButton().Content("Bass stem").GroupName("listen").IsChecked(true);
 	private readonly RadioButton hearBacking = new RadioButton().Content("Backing track").GroupName("listen").Disable();
-	private AudioTrack? playbackTrack;
 	private bool playBacking;
 	private readonly BassTab tab = new() { Height = 98, MinWidth = 145 };
 	private int octave;
@@ -294,9 +293,6 @@ sealed class MainWindow : Window {
 				return;
 
 			analysis?.Cancel();
-			playback?.Dispose();
-			playback = null;
-			playbackTrack = null;
 			backingWaveform.Track = null;
 			SetBackingVisible(false);
 			backingFilename.Text = "No backing track loaded";
@@ -347,9 +343,6 @@ sealed class MainWindow : Window {
 				AudioTrack.Load(path, lifetime.Token, durationReferenceTrack: bass));
 			if (lifetime.IsCancellationRequested)
 				return;
-			playback?.Dispose();
-			playback = null;
-			playbackTrack = null;
 			backingWaveform.Track = track;
 			SetBackingVisible(true);
 			backingFilename.Text = track.Name;
@@ -371,9 +364,6 @@ sealed class MainWindow : Window {
 		playBacking = backing;
 		bool resume = playing;
 		PausePlayback();
-		playback?.Dispose();
-		playback = null;
-		playbackTrack = null;
 		if (resume)
 			TogglePlayback();
 	}
@@ -381,7 +371,7 @@ sealed class MainWindow : Window {
 	private void BeginWaveformGesture() {
 		scrollAxis.Reset();
 		resumeAfterWaveformClick = playing;
-		PausePlayback();
+		SuspendPlayback();
 	}
 
 	private void SeekOrSelect(double start, double? end) {
@@ -400,8 +390,11 @@ sealed class MainWindow : Window {
 		resumeAfterWaveformClick = false;
 		if (resume && waveform.Track is { } track && anchor < track.Duration)
 			TogglePlayback();
-		else
+		else {
+			if (!playing)
+				ReleasePlayback();
 			AnalyzeSelection();
+		}
 	}
 
 	private async void AnalyzeSelection() {
@@ -545,11 +538,6 @@ sealed class MainWindow : Window {
 
 	private void StartPlayback(AudioTrack track, double start, double end) {
 		var audibleTrack = playBacking && backingWaveform.Track is { } backing ? backing : track;
-		if (playbackTrack != audibleTrack) {
-			playback?.Dispose();
-			playback = null;
-			playbackTrack = audibleTrack;
-		}
 		playback ??= Playback.Open(audibleTrack);
 		playback.Play(start, end);
 		playbackEnd = end;
@@ -562,7 +550,18 @@ sealed class MainWindow : Window {
 		RefreshWaveform();
 	}
 
+	private void ReleasePlayback() {
+		playback?.Dispose();
+		playback = null;
+	}
+
 	private void PausePlayback() {
+		SuspendPlayback();
+		ReleasePlayback();
+	}
+
+	// Keep the audio stream running across seeks to avoid a slow device restart.
+	private void SuspendPlayback() {
 		if (!playing)
 			return;
 		try {
@@ -596,6 +595,7 @@ sealed class MainWindow : Window {
 				}
 
 				waveform.CursorTime = playbackEnd;
+				ReleasePlayback();
 				EndPlayback(pausedAtCursor: false);
 				return;
 			}
@@ -608,8 +608,7 @@ sealed class MainWindow : Window {
 		}
 		catch (Exception ex) {
 			status.Text = $"Playback failed. {ex.Message}";
-			playback?.Dispose();
-			playback = null;
+			ReleasePlayback();
 			EndPlayback(pausedAtCursor: false);
 		}
 	}
@@ -746,13 +745,15 @@ sealed class MainWindow : Window {
 			return;
 
 		bool resume = playing;
-		PausePlayback();
+		SuspendPlayback();
 		double target = Math.Clamp(waveform.CursorTime + direction * (jump.SelectedIndex + 1), 0, track.Duration);
 		SeekOrSelect(target, null);
 		resumeAfterWaveformClick = false;
 		FollowCursor();
 		if (resume && target < track.Duration)
 			TogglePlayback();
+		else
+			ReleasePlayback();
 	}
 
 	protected override void OnKeyDown(KeyEventArgs e) {

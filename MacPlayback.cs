@@ -4,12 +4,12 @@ namespace BassNotes;
 
 sealed class MacPlayback : Playback {
 	private const string AudioToolbox = "/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox";
-	private const string CoreFoundation = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
 	private const uint LinearPcm = 0x6C70636D; // 'lpcm'
 	private const uint FloatPacked = (1 << 0) | (1 << 3);
 	private const uint SampleTimeValid = 1;
 	private static readonly int DataSizeOffset = Marshal.OffsetOf<QueueBuffer>(nameof(QueueBuffer.DataSize)).ToInt32();
 	private readonly OutputCallback refill;
+	private readonly Lock refillLock = new();
 	private float[] silence = [];
 	private readonly nint[] buffers = new nint[3];
 	private nint queue;
@@ -31,15 +31,17 @@ sealed class MacPlayback : Playback {
 		get {
 			if (!active)
 				return false;
-			if (callbackError != 0) {
-				int error = callbackError;
+			_ = Position;
+			int error;
+			lock (refillLock) {
+				error = callbackError;
+				if (error == 0 && (!draining || playedFrames < audioEndFrame - streamStartFrame))
+					return true;
+			}
+			if (error != 0) {
 				Dispose();
 				Check(error, "refill playback");
 			}
-
-			_ = Position;
-			if (!draining || playedFrames < audioEndFrame - streamStartFrame)
-				return true;
 
 			lastPosition = (double)endFrame / Track.Rate;
 			SuspendPlayback();
@@ -52,7 +54,8 @@ sealed class MacPlayback : Playback {
 			if (active && AudioQueueGetCurrentTime(queue, 0, out var time, 0) == 0 &&
 				(time.Flags & SampleTimeValid) != 0)
 			{
-				playedFrames = Math.Max(playedFrames, Math.Min(time.SampleTime - streamStartFrame, submittedFrames - streamStartFrame));
+				lock (refillLock)
+					playedFrames = Math.Max(playedFrames, Math.Min(time.SampleTime - streamStartFrame, submittedFrames - streamStartFrame));
 				double frame = firstFrame + playedFrames;
 				lastPosition = Math.Min(frame, endFrame) / Track.Rate;
 			}
@@ -62,24 +65,26 @@ sealed class MacPlayback : Playback {
 
 	public override void Play(double start, double end) {
 		SuspendPlayback();
-		(firstFrame, endFrame) = GetFrames(start, end);
-		lastPosition = (double)firstFrame / Track.Rate;
-		if (firstFrame == endFrame)
-			return;
+		lock (refillLock) {
+			(firstFrame, endFrame) = GetFrames(start, end);
+			lastPosition = (double)firstFrame / Track.Rate;
+			if (firstFrame == endFrame)
+				return;
 
-		nextFrame = firstFrame;
-		streamStartFrame = submittedFrames;
-		audioEndFrame = submittedFrames;
-		playedFrames = 0;
-		draining = false;
-		callbackError = 0;
+			nextFrame = firstFrame;
+			streamStartFrame = submittedFrames;
+			audioEndFrame = submittedFrames;
+			playedFrames = 0;
+			draining = false;
+			callbackError = 0;
+		}
 		try {
 			if (queue == 0)
 				OpenQueue();
 			active = true;
 		}
 		catch {
-			Dispose();
+			CloseQueue(immediate: true);
 			throw;
 		}
 	}
@@ -99,8 +104,8 @@ sealed class MacPlayback : Playback {
 			BitsPerChannel = 32
 		};
 
-		// Delivery on the main run loop serializes refills with transport changes.
-		Check(AudioQueueNewOutput(in format, refill, 0, CFRunLoopGetMain(), RunLoopMode.Value, 0, out queue),
+		// Use an Audio Queue thread so UI events cannot starve buffer refills.
+		Check(AudioQueueNewOutput(in format, refill, 0, 0, 0, 0, out queue),
 			"open the playback device");
 		silence = new float[Math.Max(1, Track.Rate / 100)];
 		uint capacity = (uint)Math.Max(1, Track.Rate / 100) * sizeof(float);
@@ -120,24 +125,30 @@ sealed class MacPlayback : Playback {
 		if (!active)
 			return;
 		active = false;
-		draining = true;
-		// Keep the device running with silence so a seek never waits for shutdown.
+		lock (refillLock)
+			draining = true;
 	}
 
-	public override void Dispose() {
+	// Let queued buffers finish without blocking the UI on device shutdown.
+	public override void Dispose() => CloseQueue(immediate: false);
+
+	private void CloseQueue(bool immediate) {
 		if (queue == 0)
 			return;
 
 		nint handle = queue;
-		queue = 0;
+		lock (refillLock)
+			queue = 0;
 		active = false;
-		AudioQueueDispose(handle, 1);
+		AudioQueueDispose(handle, immediate ? (byte)1 : (byte)0);
+		GC.KeepAlive(refill);
 	}
 
 	private void OnBufferReturned(nint userData, nint handle, nint buffer) {
-		if (handle != queue || callbackError != 0)
-			return;
-		callbackError = Enqueue(handle, buffer);
+		lock (refillLock) {
+			if (handle == queue && callbackError == 0)
+				callbackError = Enqueue(handle, buffer);
+		}
 	}
 
 	private int Enqueue(nint handle, nint buffer) {
@@ -165,11 +176,6 @@ sealed class MacPlayback : Playback {
 	private static void Check(int error, string action) {
 		if (error != 0)
 			throw new IOException($"macOS could not {action} (OSStatus {error}).");
-	}
-
-	private static class RunLoopMode {
-		private static readonly nint Library = NativeLibrary.Load(CoreFoundation);
-		public static readonly nint Value = Marshal.ReadIntPtr(NativeLibrary.GetExport(Library, "kCFRunLoopCommonModes"));
 	}
 
 	[StructLayout(LayoutKind.Sequential)]
@@ -201,7 +207,6 @@ sealed class MacPlayback : Playback {
 	[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
 	private delegate void OutputCallback(nint userData, nint queue, nint buffer);
 
-	[DllImport(CoreFoundation)] private static extern nint CFRunLoopGetMain();
 	[DllImport(AudioToolbox)] private static extern int AudioQueueNewOutput(in StreamFormat format,
 		OutputCallback callback, nint userData, nint runLoop, nint mode, uint flags, out nint queue);
 	[DllImport(AudioToolbox)] private static extern int AudioQueueAllocateBuffer(nint queue, uint size, out nint buffer);
