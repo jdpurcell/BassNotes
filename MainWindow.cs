@@ -1,5 +1,6 @@
 using Aprillz.MewUI;
 using Aprillz.MewUI.Controls;
+using Aprillz.MewUI.Platform;
 using Aprillz.MewUI.Rendering;
 using Aprillz.MewUI.Resources;
 
@@ -196,6 +197,12 @@ sealed class MainWindow : Window {
 		addToTab.ToolTip("Add the selected fingering to the timeline (Enter)");
 		tabTimeline.RemoveRequested += RemoveTabNote;
 		tabTimeline.StringChangeRequested += ChangeSavedTabString;
+		AllowDrop = true;
+		DragOver += e => e.Accepted = false;
+		AllowAudioDrop(fileHeader, backing: false);
+		AllowAudioDrop(waveform, backing: false);
+		AllowAudioDrop(backingHeader, backing: true);
+		AllowAudioDrop(backingWaveform, backing: true);
 		open.Click += () => _ = OpenFile();
 		openBacking.Click += () => _ = OpenFile(true);
 		play.Click += TogglePlayback;
@@ -250,6 +257,31 @@ sealed class MainWindow : Window {
 	private void SetBackingVisible(bool visible) {
 		backingWaveform.IsVisible = visible;
 		waveforms.RowDefinitions[1].Height = visible ? GridLength.Star : GridLength.Auto;
+	}
+
+	private void AllowAudioDrop(UIElement target, bool backing) {
+		string? AcceptAudioFile(DragEventArgs e) {
+			if (loading || (backing && waveform.Track is null) ||
+				(e.AllowedEffects & DragDropEffects.Copy) == 0 ||
+				!e.Data.TryGetData(DataFormats.StorageItems, out var paths) || paths.Count != 1)
+				return null;
+
+			string extension = Path.GetExtension(paths[0]);
+			if (!extension.Equals(".wav", StringComparison.OrdinalIgnoreCase) &&
+				!extension.Equals(".flac", StringComparison.OrdinalIgnoreCase))
+				return null;
+
+			e.Accepted = true;
+			e.Effect = DragDropEffects.Copy;
+			return paths[0];
+		}
+
+		target.AllowDrop = true;
+		target.DragOver += e => AcceptAudioFile(e);
+		target.Drop += async e => {
+			if (AcceptAudioFile(e) is { } path)
+				await (backing ? LoadBackingFile(path) : LoadFile(path));
+		};
 	}
 
 	private async Task OpenFile(bool backing = false) {
