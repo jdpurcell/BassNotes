@@ -37,4 +37,15 @@ For signed and notarized macOS packages, configure the following repository secr
 
 The Apple team ID is read from the signed app bundle. Without a certificate, the macOS script produces an ad-hoc-signed package for local testing. With a certificate, it requires notarization credentials and fails if signing or notarization fails. Notarization tickets are stapled to both the app bundle and the DMG.
 
+For signed Windows executables via Azure Artifact Signing, configure the following repository variables and secrets:
+
+- `AZURE_ENDPOINT` (variable) — Artifact Signing endpoint URL.
+- `AZURE_SIGNING_ACCOUNT` (variable) — Artifact Signing account name.
+- `AZURE_SIGNING_CERTIFICATE` (variable) — certificate profile name.
+- `AZURE_TENANT_ID` (secret) — Azure AD tenant ID.
+- `AZURE_CLIENT_ID` (secret) — service principal application (client) ID.
+- `AZURE_CLIENT_SECRET` (secret) — service principal client secret.
+
+If `AZURE_SIGNING_ACCOUNT` or `AZURE_SIGNING_CERTIFICATE` is not set, Windows signing is skipped and the workflow packages an unsigned executable.
+
 For local release packaging, run `pwsh scripts/deploy_windows.ps1` or `bash scripts/deploy_macos.sh`. Packages are written to `dist/`. The macOS script builds for the current machine's architecture. These release packages are NativeAOT-compiled standalone executables.
