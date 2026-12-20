@@ -97,10 +97,14 @@ sealed class Waveform : Control {
 			}
 
 			double scale = plotHeight * 0.46;
+			// Anchor peak groups to the track so panning only moves whole columns.
+			double samplesPerColumn = track.Rate * ViewLength / width;
+			double firstColumn = Math.Round(ViewStart * width / ViewLength);
 			int pixelCount = (int)Math.Ceiling(width);
 			for (int x = 0; x < pixelCount; x++) {
-				int start = Math.Clamp((int)(track.Rate * (ViewStart + x * ViewLength / width)), 0, track.Samples.Length - 1);
-				int end = Math.Clamp((int)(track.Rate * (ViewStart + (x + 1) * ViewLength / width)), start + 1, track.Samples.Length);
+				double column = firstColumn + x;
+				int start = (int)Math.Clamp(column * samplesPerColumn, 0, track.Samples.Length - 1);
+				int end = (int)Math.Clamp((column + 1) * samplesPerColumn, start + 1, track.Samples.Length);
 				var (min, max) = track.GetPeaks(start, end);
 				double y1 = center - max * scale;
 				double y2 = center - min * scale;
