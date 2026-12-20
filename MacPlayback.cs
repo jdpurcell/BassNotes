@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 namespace BassNotes;
 
 sealed class MacPlayback : Playback {
+	private const int BufferCount = 5; // 10 ms each, excluding the spare fade buffer.
 	private const string AudioToolbox = "/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox";
 	private const uint LinearPcm = 0x6C70636D; // 'lpcm'
 	private const uint FloatPacked = (1 << 0) | (1 << 3);
@@ -11,7 +12,7 @@ sealed class MacPlayback : Playback {
 	private readonly OutputCallback refill;
 	private readonly Lock refillLock = new();
 	private float[] silence = [];
-	private readonly nint[] buffers = new nint[3];
+	private nint spareBuffer;
 	private nint queue;
 	private bool active;
 	private int firstFrame;
@@ -109,9 +110,10 @@ sealed class MacPlayback : Playback {
 			"open the playback device");
 		silence = new float[Math.Max(1, Track.Rate / 100)];
 		uint capacity = (uint)Math.Max(1, Track.Rate / 100) * sizeof(float);
-		for (int i = 0; i < buffers.Length; i++) {
-			Check(AudioQueueAllocateBuffer(queue, capacity, out buffers[i]), "allocate a playback buffer");
-			Check(Enqueue(queue, buffers[i]), "queue audio samples");
+		Check(AudioQueueAllocateBuffer(queue, capacity, out spareBuffer), "allocate a fade buffer");
+		for (int i = 0; i < BufferCount; i++) {
+			Check(AudioQueueAllocateBuffer(queue, capacity, out nint buffer), "allocate a playback buffer");
+			Check(Enqueue(queue, buffer), "queue audio samples");
 		}
 		Check(AudioQueueStart(queue, 0), "start playback");
 	}
@@ -125,12 +127,24 @@ sealed class MacPlayback : Playback {
 		if (!active)
 			return;
 		active = false;
-		lock (refillLock)
+		lock (refillLock) {
 			draining = true;
+			int end = FadeOutEnd(firstFrame, nextFrame, endFrame);
+			if (end > nextFrame && callbackError == 0) {
+				var info = Marshal.PtrToStructure<QueueBuffer>(spareBuffer);
+				CopyFrames(info.Data, firstFrame, nextFrame, end - nextFrame, end);
+				callbackError = Submit(queue, spareBuffer, end - nextFrame);
+				if (callbackError == 0)
+					spareBuffer = 0;
+			}
+		}
 	}
 
 	// Let queued buffers finish without blocking the UI on device shutdown.
-	public override void Dispose() => CloseQueue(immediate: false);
+	public override void Dispose() {
+		SuspendPlayback();
+		CloseQueue(immediate: false);
+	}
 
 	private void CloseQueue(bool immediate) {
 		if (queue == 0)
@@ -146,7 +160,12 @@ sealed class MacPlayback : Playback {
 
 	private void OnBufferReturned(nint userData, nint handle, nint buffer) {
 		lock (refillLock) {
-			if (handle == queue && callbackError == 0)
+			if (handle != queue || callbackError != 0)
+				return;
+			// After a fade, reserve the first returned buffer before queuing more audio.
+			if (spareBuffer == 0)
+				spareBuffer = buffer;
+			else
 				callbackError = Enqueue(handle, buffer);
 		}
 	}
@@ -156,7 +175,7 @@ sealed class MacPlayback : Playback {
 		int capacity = (int)(info.Capacity / sizeof(float));
 		int filled = draining ? 0 : Math.Min(capacity, endFrame - nextFrame);
 		if (filled > 0) {
-			Marshal.Copy(Track.Samples, nextFrame, info.Data, filled);
+			CopyFrames(info.Data, firstFrame, nextFrame, filled, endFrame);
 			nextFrame += filled;
 		}
 		if (filled > 0)
@@ -166,10 +185,14 @@ sealed class MacPlayback : Playback {
 			Marshal.Copy(silence, 0, info.Data + filled * sizeof(float), capacity - filled);
 			draining = true;
 		}
-		Marshal.WriteInt32(buffer, DataSizeOffset, capacity * sizeof(float));
+		return Submit(handle, buffer, capacity);
+	}
+
+	private int Submit(nint handle, nint buffer, int frames) {
+		Marshal.WriteInt32(buffer, DataSizeOffset, frames * sizeof(float));
 		int error = AudioQueueEnqueueBuffer(handle, buffer, 0, 0);
 		if (error == 0)
-			submittedFrames += capacity;
+			submittedFrames += frames;
 		return error;
 	}
 

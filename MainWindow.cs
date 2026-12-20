@@ -2,7 +2,6 @@ using Aprillz.MewUI;
 using Aprillz.MewUI.Controls;
 using Aprillz.MewUI.Platform;
 using Aprillz.MewUI.Rendering;
-using Aprillz.MewUI.Resources;
 
 namespace BassNotes;
 
